@@ -1,19 +1,45 @@
-# Transcribe audio files using OpenAI's Whisper model
+# Whisper Transcriber
 
-See the [Whisper repository](https://github.com/openai/whisper) for more information.
+CLI tool for transcribing audio files with OpenAI Whisper.
+
+## Setup
+
+```bash
+uv sync
+```
 
 ## Usage
 
-The happy bath is to use the recordings from OBS as QuickTime movie and use the script to extract the audio as MP3 and put as default within data impact folder, and then run the forward command
+- Extract MP3 from your recording (optional helper script):
 
 ```bash
-# extract the audio form the QuickTime movie and save it as an MP3 file.
-./scripts/extract_audio.sh data/input/2026-02-25_13-17-27.mov
-uv run python main.py data/input/2026-02-25_13-17-27.mp3
+./scripts/extract_audio.sh data/input/<filename>.mov
 ```
 
-You can also optionally choose what model you want to use
+- Transcribe the MP3:
 
 ```bash
-uv run python main.py data/input/2026-02-25_13-17-27.mp3 --model small.en
+uv run python main.py data/input/<filename>.mp3
 ```
+
+By default, transcript output is saved to:
+
+```text
+data/output/<filename>.txt
+```
+
+## Options
+
+```bash
+uv run python main.py data/input/<filename>.mp3 --model small.en
+uv run python main.py data/input/<filename>.mp3 --output-dir data/output/custom
+```
+
+Available models:
+
+`tiny.en`, `tiny`, `base.en`, `base`, `small.en`, `small`, `medium.en`, `medium`, `large`, `turbo`
+
+## Notes
+
+- The CLI uses Typer + Rich for styled logs and progress states.
+- See the [Whisper repository](https://github.com/openai/whisper) for model details.
