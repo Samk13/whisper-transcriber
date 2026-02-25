@@ -33,6 +33,8 @@ data/output/<filename>.txt
 ```bash
 uv run python main.py data/input/<filename>.mp3 --model small.en
 uv run python main.py data/input/<filename>.mp3 --output-dir data/output/custom
+uv run python main.py data/input/<filename>.mp3 --language Japanese --task translate --model medium
+uv run python main.py data/input/<filename>.mp3 --realtime
 ```
 
 ## Batch Mode (All In One)
@@ -46,6 +48,7 @@ uv run python main.py
 Batch mode will:
 - Scan `data/input` for `.mov` files
 - Convert each `.mov` to `.mp3` with `scripts/extract_audio.sh`
+- Skip conversion when the target `.mp3` already exists
 - Transcribe all `.mp3` files in `data/input`
 - Save transcripts into `data/output`
 
@@ -63,4 +66,3 @@ Available models:
 
 - The CLI uses Typer + Rich for styled logs and progress states.
 - See the [Whisper repository](https://github.com/openai/whisper) for model details.
-
