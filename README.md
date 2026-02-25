@@ -2,6 +2,11 @@
 
 CLI tool for transcribing audio files with OpenAI Whisper.
 
+## prerequisites
+
+- `uv` (install with `pip install uv` or `pipx install uv`)
+- `ffmpeg` install with `brew install ffmpeg` (Mac) or `sudo apt install ffmpeg` (Linux)
+
 ## Setup
 
 ```bash
