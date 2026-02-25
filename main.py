@@ -1,6 +1,7 @@
+import subprocess
+from dataclasses import dataclass
 from enum import Enum
 from pathlib import Path
-import subprocess
 from time import perf_counter
 
 import typer
@@ -28,95 +29,174 @@ class WhisperTask(str, Enum):
     TRANSLATE = "translate"
 
 
+@dataclass(frozen=True)
+class RunConfig:
+    output_dir: Path
+    input_dir: Path
+    extractor_script: Path
+    language: str | None
+    task: WhisperTask
+    realtime: bool
+    model: WhisperModel
+
+
+@dataclass(frozen=True)
+class TranscriptionResult:
+    file_name: str
+    language: str
+    output_file: Path
+    elapsed_seconds: float
+
+
 app = typer.Typer(add_completion=False)
 console = Console()
 
 
-def transcribe_audio(
-    whisper_model: whisper.Whisper,
-    audio_file: Path,
-    output_dir: Path,
-    language: str | None,
-    task: WhisperTask,
-    realtime: bool,
-) -> tuple[str, Path, float]:
-    start_time = perf_counter()
-
-    if realtime:
-        console.print(
-            f"[bold yellow]Streaming transcript for {audio_file.name}...[/bold yellow]"
-        )
-    else:
-        console.print(
-            f"[bold yellow]Transcribing full audio: {audio_file.name}...[/bold yellow]"
-        )
-
-    result = whisper_model.transcribe(
-        str(audio_file),
-        language=language,
-        task=task.value,
-        verbose=realtime,
+def list_files_by_suffix(directory: Path, suffix: str) -> list[Path]:
+    return sorted(
+        path
+        for path in directory.iterdir()
+        if path.is_file() and path.suffix.lower() == suffix.lower()
     )
-    detected_language = result.get("language", "unknown")
-
-    transcript_text = result.get("text", "").strip()
-    output_file = output_dir / f"{audio_file.stem}.txt"
-    output_file.write_text(transcript_text + "\n", encoding="utf-8")
-    elapsed = perf_counter() - start_time
-
-    summary = Table.grid(padding=(0, 2))
-    summary.add_row("[bold]File[/bold]", f"[green]{audio_file.name}[/green]")
-    summary.add_row("[bold]Language[/bold]", f"[green]{detected_language}[/green]")
-    summary.add_row("[bold]Output[/bold]", f"[cyan]{output_file}[/cyan]")
-    summary.add_row("[bold]Elapsed[/bold]", f"[yellow]{elapsed:.2f}s[/yellow]")
-    console.print(Panel(summary, title="Done", border_style="green"))
-    console.print(Panel(transcript_text, title=f"Transcript - {audio_file.name}", border_style="blue"))
-    return detected_language, output_file, elapsed
 
 
-def convert_mov_to_mp3(input_dir: Path, extractor_script: Path) -> list[Path]:
-    mov_files = sorted(
-        [path for path in input_dir.iterdir() if path.is_file() and path.suffix.lower() == ".mov"]
-    )
-    if not mov_files:
-        return []
+class TranscriptionService:
+    def __init__(self, cfg: RunConfig, ui: Console) -> None:
+        self.cfg = cfg
+        self.ui = ui
+        self.model = self._load_model()
 
-    if not extractor_script.exists():
-        console.print(
-            f"[red]Extractor script not found:[/red] {extractor_script}",
-        )
-        raise typer.Exit(code=1)
+    def _load_model(self) -> whisper.Whisper:
+        with self.ui.status("[bold yellow]Loading model...[/bold yellow]", spinner="dots"):
+            return whisper.load_model(self.cfg.model.value)
 
-    converted_mp3_files: list[Path] = []
-    for mov_file in mov_files:
-        mp3_file = mov_file.with_suffix(".mp3")
-        if mp3_file.exists():
-            console.print(
-                f"[yellow]Skipping conversion:[/yellow] {mov_file.name} -> {mp3_file.name} (already exists)"
+    def print_header(self, mode: str, source: Path | None = None) -> None:
+        source_line = f"Input: [green]{source}[/green]" if source else f"Input dir: [green]{self.cfg.input_dir}[/green]"
+        self.ui.print(
+            Panel.fit(
+                f"[bold cyan]Whisper Transcriber[/bold cyan]\n"
+                f"Mode: [magenta]{mode}[/magenta]\n"
+                f"{source_line}\n"
+                f"Model: [magenta]{self.cfg.model.value}[/magenta]\n"
+                f"Task: [magenta]{self.cfg.task.value}[/magenta]\n"
+                f"Language: [magenta]{self.cfg.language or 'auto'}[/magenta]",
+                border_style="cyan",
             )
-            converted_mp3_files.append(mp3_file)
-            continue
+        )
 
-        with console.status(
-            f"[bold yellow]Converting {mov_file.name} to MP3...[/bold yellow]",
-            spinner="dots",
-        ):
-            try:
-                subprocess.run(
-                    ["bash", str(extractor_script), str(mov_file)],
-                    check=True,
-                    capture_output=True,
-                    text=True,
+    def print_translation_warning_if_needed(self) -> None:
+        if self.cfg.task == WhisperTask.TRANSLATE and self.cfg.model == WhisperModel.TURBO:
+            self.ui.print(
+                "[yellow]Warning:[/yellow] model 'turbo' is not ideal for translation. "
+                "Prefer 'medium' or 'large'."
+            )
+
+    def transcribe_file(self, audio_file: Path) -> TranscriptionResult:
+        start_time = perf_counter()
+        if self.cfg.realtime:
+            self.ui.print(f"[bold yellow]Streaming transcript for {audio_file.name}...[/bold yellow]")
+        else:
+            self.ui.print(f"[bold yellow]Transcribing full audio: {audio_file.name}...[/bold yellow]")
+
+        raw_result = self.model.transcribe(
+            str(audio_file),
+            language=self.cfg.language,
+            task=self.cfg.task.value,
+            verbose=self.cfg.realtime,
+        )
+        transcript_text = raw_result.get("text", "").strip()
+        detected_language = raw_result.get("language", "unknown")
+
+        output_file = self.cfg.output_dir / f"{audio_file.stem}.txt"
+        output_file.write_text(f"{transcript_text}\n", encoding="utf-8")
+        elapsed = perf_counter() - start_time
+
+        details = Table.grid(padding=(0, 2))
+        details.add_row("[bold]File[/bold]", f"[green]{audio_file.name}[/green]")
+        details.add_row("[bold]Language[/bold]", f"[green]{detected_language}[/green]")
+        details.add_row("[bold]Output[/bold]", f"[cyan]{output_file}[/cyan]")
+        details.add_row("[bold]Elapsed[/bold]", f"[yellow]{elapsed:.2f}s[/yellow]")
+        self.ui.print(Panel(details, title="Done", border_style="green"))
+        self.ui.print(Panel(transcript_text, title=f"Transcript - {audio_file.name}", border_style="blue"))
+
+        return TranscriptionResult(
+            file_name=audio_file.name,
+            language=detected_language,
+            output_file=output_file,
+            elapsed_seconds=elapsed,
+        )
+
+
+class BatchTranscriber:
+    def __init__(self, cfg: RunConfig, service: TranscriptionService, ui: Console) -> None:
+        self.cfg = cfg
+        self.service = service
+        self.ui = ui
+
+    def _convert_mov_files(self) -> None:
+        mov_files = list_files_by_suffix(self.cfg.input_dir, ".mov")
+        if not mov_files:
+            self.ui.print("[yellow]No MOV files found for conversion.[/yellow]")
+            return
+
+        if not self.cfg.extractor_script.exists():
+            self.ui.print(f"[red]Extractor script not found:[/red] {self.cfg.extractor_script}")
+            raise typer.Exit(code=1)
+
+        self.ui.print(
+            f"[cyan]Found {len(mov_files)} MOV file(s); converting to MP3 with {self.cfg.extractor_script}[/cyan]"
+        )
+        for mov_file in mov_files:
+            mp3_file = mov_file.with_suffix(".mp3")
+            if mp3_file.exists():
+                self.ui.print(
+                    f"[yellow]Skipping conversion:[/yellow] {mov_file.name} -> {mp3_file.name} (already exists)"
                 )
-            except subprocess.CalledProcessError as exc:
-                console.print(f"[red]Failed to convert {mov_file}[/red]")
-                if exc.stderr:
-                    console.print(exc.stderr.strip())
-                raise typer.Exit(code=1) from exc
-        converted_mp3_files.append(mp3_file)
-        console.print(f"[green]Converted:[/green] {mov_file.name} -> {mp3_file.name}")
+                continue
 
-    return converted_mp3_files
+            with self.ui.status(
+                f"[bold yellow]Converting {mov_file.name} to MP3...[/bold yellow]",
+                spinner="dots",
+            ):
+                try:
+                    subprocess.run(
+                        ["bash", str(self.cfg.extractor_script), str(mov_file)],
+                        check=True,
+                        capture_output=True,
+                        text=True,
+                    )
+                except subprocess.CalledProcessError as exc:
+                    self.ui.print(f"[red]Failed to convert {mov_file}[/red]")
+                    if exc.stderr:
+                        self.ui.print(exc.stderr.strip())
+                    raise typer.Exit(code=1) from exc
+            self.ui.print(f"[green]Converted:[/green] {mov_file.name} -> {mp3_file.name}")
+
+    def run(self) -> None:
+        self._convert_mov_files()
+        mp3_files = list_files_by_suffix(self.cfg.input_dir, ".mp3")
+        if not mp3_files:
+            self.ui.print(f"[red]No MP3 files found in {self.cfg.input_dir}.[/red]")
+            raise typer.Exit(code=1)
+
+        results: list[TranscriptionResult] = []
+        for mp3_file in mp3_files:
+            self.ui.rule(f"[bold white]Transcribing {mp3_file.name}")
+            results.append(self.service.transcribe_file(mp3_file))
+
+        table = Table(title="Batch Results", border_style="green")
+        table.add_column("File", style="cyan")
+        table.add_column("Language", style="green")
+        table.add_column("Output", style="blue")
+        table.add_column("Elapsed", style="yellow", justify="right")
+        for result in results:
+            table.add_row(
+                result.file_name,
+                result.language,
+                str(result.output_file),
+                f"{result.elapsed_seconds:.2f}s",
+            )
+        self.ui.print(table)
 
 
 @app.command()
@@ -167,79 +247,28 @@ def main(
     output_dir.mkdir(parents=True, exist_ok=True)
     input_dir.mkdir(parents=True, exist_ok=True)
 
-    with console.status("[bold yellow]Loading model...[/bold yellow]", spinner="dots"):
-        whisper_model = whisper.load_model(model.value)
+    cfg = RunConfig(
+        output_dir=output_dir,
+        input_dir=input_dir,
+        extractor_script=extractor_script,
+        language=language,
+        task=task,
+        realtime=realtime,
+        model=model,
+    )
 
-    if task == WhisperTask.TRANSLATE and model == WhisperModel.TURBO:
-        console.print(
-            "[yellow]Warning:[/yellow] model 'turbo' is not ideal for translation. "
-            "Prefer 'medium' or 'large'."
-        )
+    service = TranscriptionService(cfg, console)
+    service.print_translation_warning_if_needed()
 
     if audio_file is not None:
         if not audio_file.exists() or not audio_file.is_file():
             console.print(f"[red]Audio file not found:[/red] {audio_file}")
             raise typer.Exit(code=1)
-        console.print(
-            Panel.fit(
-                f"[bold cyan]Whisper Transcriber[/bold cyan]\n"
-                f"Mode: [magenta]single[/magenta]\n"
-                f"Input: [green]{audio_file}[/green]\n"
-                f"Model: [magenta]{model.value}[/magenta]\n"
-                f"Task: [magenta]{task.value}[/magenta]\n"
-                f"Language: [magenta]{language or 'auto'}[/magenta]",
-                border_style="cyan",
-            )
-        )
-        transcribe_audio(
-            whisper_model, audio_file, output_dir, language, task, realtime
-        )
+        service.print_header("single", source=audio_file)
+        service.transcribe_file(audio_file)
     else:
-        console.print(
-            Panel.fit(
-                f"[bold cyan]Whisper Transcriber[/bold cyan]\n"
-                f"Mode: [magenta]batch[/magenta]\n"
-                f"Input dir: [green]{input_dir}[/green]\n"
-                f"Model: [magenta]{model.value}[/magenta]\n"
-                f"Task: [magenta]{task.value}[/magenta]\n"
-                f"Language: [magenta]{language or 'auto'}[/magenta]",
-                border_style="cyan",
-            )
-        )
-        mov_files = sorted(
-            [path for path in input_dir.iterdir() if path.is_file() and path.suffix.lower() == ".mov"]
-        )
-        if mov_files:
-            console.print(
-                f"[cyan]Found {len(mov_files)} MOV file(s); converting to MP3 with {extractor_script}[/cyan]"
-            )
-            convert_mov_to_mp3(input_dir, extractor_script)
-        else:
-            console.print("[yellow]No MOV files found for conversion.[/yellow]")
-
-        mp3_files = sorted(
-            [path for path in input_dir.iterdir() if path.is_file() and path.suffix.lower() == ".mp3"]
-        )
-        if not mp3_files:
-            console.print(f"[red]No MP3 files found in {input_dir}.[/red]")
-            raise typer.Exit(code=1)
-
-        results_table = Table(title="Batch Results", border_style="green")
-        results_table.add_column("File", style="cyan")
-        results_table.add_column("Language", style="green")
-        results_table.add_column("Output", style="blue")
-        results_table.add_column("Elapsed", style="yellow", justify="right")
-
-        for mp3_file in mp3_files:
-            console.rule(f"[bold white]Transcribing {mp3_file.name}")
-            detected_language, output_file, elapsed = transcribe_audio(
-                whisper_model, mp3_file, output_dir, language, task, realtime
-            )
-            results_table.add_row(
-                mp3_file.name, detected_language, str(output_file), f"{elapsed:.2f}s"
-            )
-
-        console.print(results_table)
+        service.print_header("batch")
+        BatchTranscriber(cfg, service, console).run()
 
     total_seconds = perf_counter() - run_start
     console.print(
@@ -248,6 +277,7 @@ def main(
             border_style="green",
         )
     )
+
 
 if __name__ == "__main__":
     app()
