@@ -87,3 +87,4 @@ Available models:
 - The CLI uses Typer + Rich for styled logs and progress states.
 - Transcription uses the Python Whisper API (`model.transcribe`) for full-audio processing.
 - See the [Whisper repository](https://github.com/openai/whisper) for model details.
+- translation with `uv run python main.py --task translate --language sv --model tiny`is not tested nor giving good results, so use with caution.
